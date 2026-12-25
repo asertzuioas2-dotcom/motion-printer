@@ -10,7 +10,8 @@ label{display:block;margin:.6rem 0}input{width:100%}
 </style>
 <h1>Motion printer</h1>
 <video id="v" autoplay muted playsinline></video>
-<p id="s" role="status">Connect the printer first.</p>
+<p id="s" role="status">Start the camera first.</p>
+<button id="cam">Start camera</button>
 <button id="connect">Connect printer</button>
 <button id="test" disabled>Print a test photo</button>
 <button id="watch" disabled>Start watching</button>
@@ -30,6 +31,13 @@ async function wait(op,ms=3000){
   throw new Error('The printer did not answer');
 }
 function crc(bytes){let c=0;for(const b of bytes){c^=b<<8;for(let i=0;i<8;i++)c=(c&0x8000?(c<<1)^0x1021:c<<1)&0xffff;}return c;}
+
+$('cam').onclick=async()=>{
+  try{
+    $('v').srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+    say('Camera works. Now connect the printer.');
+  }catch(e){say('Camera problem: '+e.name+': '+e.message);}
+};
 
 $('connect').onclick=async()=>{
   try{
@@ -51,10 +59,9 @@ $('connect').onclick=async()=>{
     await wait(0x0a);
     await send([0x5a,0x0b,...[...r].map(x=>crc([x,...id])>>8)]);
     if((await wait(0x0b))[2]!==1) throw new Error('The printer rejected the handshake');
-    if(!$('v').srcObject) $('v').srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
     $('test').disabled=$('watch').disabled=false;
     say('Connected. Try a test photo.');
-  }catch(e){say('Could not connect: '+e.message);}
+  }catch(e){say('Printer problem: '+e.name+': '+e.message);}
 };
 
 // Take a photo and turn it into black and white dots (384 wide)

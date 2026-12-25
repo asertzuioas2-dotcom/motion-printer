@@ -15,7 +15,8 @@ label{display:block;margin:.6rem 0}input{width:100%}
 <button id="connect">Connect printer</button>
 <button id="test" disabled>Print a test photo</button>
 <button id="watch" disabled>Start watching</button>
-<label>Motion needed (% of picture, lower is more sensitive)<input id="th" type="range" min="1" max="30" value="6"></label>
+<p id="m">Movement: 0%</p>
+<label>Motion needed (% of picture, lower is more sensitive)<input id="th" type="range" min="0.2" max="15" step="0.2" value="1.5"></label>
 <label>Seconds between photos<input id="cool" type="number" min="10" value="30"></label>
 <script>
 const $=id=>document.getElementById(id), say=t=>$('s').textContent=t;
@@ -120,13 +121,16 @@ $('watch').onclick=async()=>{
 
 const small=Object.assign(document.createElement('canvas'),{width:64,height:48}).getContext('2d',{willReadFrequently:true});
 setInterval(()=>{
-  if(!watching||busy||!$('v').videoWidth) return;
+  if(busy||!$('v').videoWidth) return;
   small.drawImage($('v'),0,0,64,48);
   const now=small.getImageData(0,0,64,48).data;
-  if(prev&&Date.now()-last>Math.max(10,$('cool').value)*1000){
+  if(prev){
     let changed=0;
-    for(let i=0;i<now.length;i+=4) if(Math.abs(now[i+1]-prev[i+1])>30) changed++;
-    if(changed/(64*48)*100>$('th').value) print();
+    for(let i=0;i<now.length;i+=4) if(Math.abs(now[i+1]-prev[i+1])>18) changed++;
+    const pct=changed/(64*48)*100;
+    const left=Math.ceil((Math.max(10,$('cool').value)*1000-(Date.now()-last))/1000);
+    $('m').textContent='Movement: '+pct.toFixed(1)+'% (prints above '+$('th').value+'%)'+(left>0?', pausing '+left+' s':'');
+    if(watching&&left<=0&&pct>$('th').value) print();
   }
   prev=now;
 },300);

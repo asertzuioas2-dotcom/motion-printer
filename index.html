@@ -1,0 +1,126 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Motion printer</title>
+<style>
+:root{color-scheme:light dark}
+body{font:18px system-ui,sans-serif;max-width:28rem;margin:auto;padding:1rem}
+video{width:100%;border-radius:4px;background:#000}
+button{font:inherit;width:100%;padding:.8rem;margin:.3rem 0}
+label{display:block;margin:.6rem 0}input{width:100%}
+</style>
+<h1>Motion printer</h1>
+<video id="v" autoplay muted playsinline></video>
+<p id="s" role="status">Connect the printer first.</p>
+<button id="connect">Connect printer</button>
+<button id="test" disabled>Print a test photo</button>
+<button id="watch" disabled>Start watching</button>
+<label>Motion needed (% of picture, lower is more sensitive)<input id="th" type="range" min="1" max="30" value="6"></label>
+<label>Seconds between photos<input id="cool" type="number" min="10" value="30"></label>
+<script>
+const $=id=>document.getElementById(id), say=t=>$('s').textContent=t;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+let tx, inbox=[], busy=false, watching=false, last=0, prev=null;
+
+const send=b=>tx.writeValueWithoutResponse(new Uint8Array(b));
+async function wait(op,ms=3000){
+  for(const end=Date.now()+ms;Date.now()<end;await sleep(10)){
+    const i=inbox.findIndex(f=>f[1]===op);
+    if(i>=0) return inbox.splice(i,1)[0];
+  }
+  throw new Error('The printer did not answer');
+}
+function crc(bytes){let c=0;for(const b of bytes){c^=b<<8;for(let i=0;i<8;i++)c=(c&0x8000?(c<<1)^0x1021:c<<1)&0xffff;}return c;}
+
+$('connect').onclick=async()=>{
+  try{
+    const dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'Thermo Printer'}],optionalServices:[0xffe6]});
+    dev.ongattserverdisconnected=()=>{tx=null;watching=false;$('test').disabled=$('watch').disabled=true;say('Printer disconnected. Connect again.');};
+    const service=await (await dev.gatt.connect()).getPrimaryService(0xffe6);
+    tx=await service.getCharacteristic(0xffe1);
+    const rx=await service.getCharacteristic(0xffe2);
+    rx.addEventListener('characteristicvaluechanged',e=>{
+      const f=new Uint8Array(e.target.value.buffer);
+      if(f[1]!==2){inbox.push(f);if(inbox.length>50)inbox.shift();}
+    });
+    await rx.startNotifications();
+    inbox=[];
+    await send([0x5a,1,0,0,0,0,0,0,0,0,0,0]);
+    const id=(await wait(1)).slice(4,10);
+    const r=crypto.getRandomValues(new Uint8Array(10));
+    await send([0x5a,0x0a,...r]);
+    await wait(0x0a);
+    await send([0x5a,0x0b,...[...r].map(x=>crc([x,...id])>>8)]);
+    if((await wait(0x0b))[2]!==1) throw new Error('The printer rejected the handshake');
+    if(!$('v').srcObject) $('v').srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+    $('test').disabled=$('watch').disabled=false;
+    say('Connected. Try a test photo.');
+  }catch(e){say('Could not connect: '+e.message);}
+};
+
+// Take a photo and turn it into black and white dots (384 wide)
+function raster(){
+  const v=$('v'), W=384, H=Math.round(W*v.videoHeight/v.videoWidth/4)*4;
+  const c=Object.assign(document.createElement('canvas'),{width:W,height:H}), g=c.getContext('2d');
+  g.drawImage(v,0,0,W,H);
+  const d=g.getImageData(0,0,W,H).data, grey=new Float32Array(W*H), out=new Uint8Array(W/8*H);
+  for(let i=0;i<W*H;i++) grey[i]=255*Math.pow((.3*d[4*i]+.59*d[4*i+1]+.11*d[4*i+2])/255,.7);
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    const i=y*W+x, black=grey[i]<128, err=(grey[i]-(black?0:255))/8;
+    if(black) out[y*48+(x>>3)]|=0x80>>(x&7);
+    for(const [dx,dy] of [[1,0],[2,0],[-1,1],[0,1],[1,1],[0,2]])
+      if(x+dx>=0&&x+dx<W&&y+dy<H) grey[i+dy*W+dx]+=err;
+  }
+  return out;
+}
+
+async function print(){
+  if(busy||!tx||!$('v').videoWidth) return;
+  busy=true; say('Printing…');
+  try{
+    const data=raster(), n=data.length/96, hi=n>>8, lo=n&255;
+    inbox=[];
+    await send([0x5a,0x0c,3]);
+    await send([0x5a,4,hi,lo,0,0]);
+    let i=0, paused=false;
+    for(const end=Date.now()+60000;;){
+      if(Date.now()>end) throw new Error('Printing timed out');
+      const f=inbox.shift();
+      if(f){
+        if(f[1]===8) paused=true;
+        if(f[1]===5){i=f[2]*256+f[3];paused=false;}
+        if(f[1]===6) break;
+        continue;
+      }
+      if(!paused&&i<n){
+        await send([0x55,i>>8,i&255,...data.subarray(i*96,i*96+96),0]);
+        i++;
+      }
+      await sleep(8);
+    }
+    await send([0x5a,4,hi,lo,1,0]);
+    say(watching?'Watching for movement.':'Printed.');
+  }catch(e){say('Print failed: '+e.message);}
+  last=Date.now(); prev=null; busy=false;
+}
+
+$('test').onclick=print;
+$('watch').onclick=async()=>{
+  watching=!watching; prev=null;
+  $('watch').textContent=watching?'Stop watching':'Start watching';
+  say(watching?'Watching for movement.':'Stopped.');
+  if(watching) try{await navigator.wakeLock.request('screen');}catch(e){}
+};
+
+const small=Object.assign(document.createElement('canvas'),{width:64,height:48}).getContext('2d',{willReadFrequently:true});
+setInterval(()=>{
+  if(!watching||busy||!$('v').videoWidth) return;
+  small.drawImage($('v'),0,0,64,48);
+  const now=small.getImageData(0,0,64,48).data;
+  if(prev&&Date.now()-last>Math.max(10,$('cool').value)*1000){
+    let changed=0;
+    for(let i=0;i<now.length;i+=4) if(Math.abs(now[i+1]-prev[i+1])>30) changed++;
+    if(changed/(64*48)*100>$('th').value) print();
+  }
+  prev=now;
+},300);
+</script></html>
